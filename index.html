@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI教師任務平台 Firebase版</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+<style>
+body{font-family:"Noto Sans TC",Arial;background:#eef2f7;padding:20px}
+.card{max-width:700px;margin:auto;background:white;padding:25px;border-radius:15px;box-shadow:0 3px 12px #ccc}
+h2{color:#2563eb}
+input{width:95%;padding:12px;margin:6px;border-radius:8px;border:1px solid #ccc}
+button{padding:12px 18px;border:0;border-radius:8px;background:#2563eb;color:white;margin:5px}
+.classBox{background:#f8fafc;padding:10px;margin:5px;border-radius:8px}
+.statusBox{padding:10px 12px;border-radius:8px;background:#eff6ff;color:#1d4ed8;white-space:pre-wrap;word-break:break-word}
+.statusBox.success{background:#ecfdf5;color:#166534}.statusBox.error{background:#fef2f2;color:#b91c1c}
+#qrArea{display:none;text-align:center;margin-top:20px}#qrCanvas{max-width:260px;width:100%;padding:8px;background:#fff;border-radius:10px}.urlBox{word-break:break-all;background:#f8fafc;padding:10px;border-radius:8px;margin:10px 0}
+</style>
+</head>
+
+<body>
+
+<div class="card">
+
+<h2>AI 教師任務建立平台</h2>
+
+<h3>① 匯入 Teachable Machine Model</h3>
+
+<input id="modelURL" placeholder="貼上 Teachable Machine Model URL">
+
+<button onclick="loadModel()">載入模型</button>
+
+<div id="status" class="statusBox">尚未載入模型。</div>
+
+<hr>
+
+<h3>② 選擇辨識物品</h3>
+<div id="classes"></div>
+
+<hr>
+
+<h3>③ 建立任務</h3>
+
+<input id="title" placeholder="任務名稱">
+
+<input id="studentBaseURL" placeholder="學生端網址，例如：https://帳號.github.io/專案/student.html（可留空）">
+
+<button id="createTaskBtn" onclick="createTask()" disabled>建立任務並傳送 Firebase</button>
+
+<div id="result" class="statusBox">等待建立任務。</div>
+
+<div id="qrArea">
+<h3>④ 任務 QR Code</h3>
+<div id="qrCanvas"></div>
+<div id="studentURLText" class="urlBox"></div>
+<button onclick="copyStudentURL()">複製學生網址</button>
+</div>
+
+</div>
+
+
+<script>
+
+// ==========================
+// Firebase 設定
+// 請替換成你的 Firebase Config
+// ==========================
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBbpIezLbQd2-e-3Z4pSdBLIFc_UlTPUy8",
+  authDomain: "project-6540500202923576846.firebaseapp.com",
+  projectId: "project-6540500202923576846",
+  storageBucket: "project-6540500202923576846.firebasestorage.app",
+  messagingSenderId: "516602165604",
+  appId: "1:516602165604:web:b60f69ee56a4d49c416271"
+
+};
+
+
+firebase.initializeApp(firebaseConfig);
+
+const db = firebase.firestore();
+
+
+// ==========================
+// Teachable Machine
+// ==========================
+
+let model;
+let modelURL="";
+let classNames=[];
+
+function setStatus(id,message,type){
+  const el=document.getElementById(id);
+  el.textContent=message;
+  el.className="statusBox"+(type?" "+type:"");
+}
+
+
+async function loadModel(){
+
+modelURL=document.getElementById("modelURL").value.trim();
+
+if(!modelURL){
+  setStatus("status","請先貼上 Teachable Machine 模型網址。","error");
+  return;
+}
+
+if(!modelURL.endsWith("/")) modelURL+="/";
+
+setStatus("status","正在載入模型，請稍候…");
+document.getElementById("createTaskBtn").disabled=true;
+
+try{
+
+model=await tmImage.load(
+modelURL+"model.json",
+modelURL+"metadata.json"
+);
+
+classNames=model.getClassLabels();
+
+if(!classNames || classNames.length===0){
+  throw new Error("模型內沒有可用類別");
+}
+
+setStatus("status","模型成功載入，共 "+classNames.length+" 類。","success");
+
+let html="";
+classNames.forEach((c,i)=>{
+  html+=`<div class="classBox"><label><input type="checkbox" value="${c}" id="class_${i}"> ${c}</label></div>`;
+});
+
+document.getElementById("classes").innerHTML=html;
+document.getElementById("createTaskBtn").disabled=false;
+
+}catch(e){
+console.error(e);
+setStatus("status","模型載入失敗：\n"+(e.message||e)+"\n請確認這是 Image Project 匯出的 TensorFlow.js 模型網址。","error");
+}
+}
+
+
+// ==========================
+// 建立任務 → Firestore
+// ==========================
+
+async function createTask(){
+
+const title=document.getElementById("title").value.trim();
+const targets=[...document.querySelectorAll("#classes input:checked")].map(x=>x.value);
+
+if(!model || !modelURL){
+  setStatus("result","請先成功載入模型。","error");
+  return;
+}
+if(!title){
+  setStatus("result","請輸入任務名稱。","error");
+  return;
+}
+if(targets.length===0){
+  setStatus("result","請至少選擇一項辨識物品。","error");
+  return;
+}
+
+const btn=document.getElementById("createTaskBtn");
+btn.disabled=true;
+setStatus("result","正在寫入 Firestore…");
+
+const task={
+  title:title,
+  modelURL:modelURL,
+  targetClasses:targets,
+  threshold:0.85,
+  requiredConsecutiveFrames:10,
+  status:"active",
+  version:"1.0",
+  createdAt:firebase.firestore.FieldValue.serverTimestamp()
+};
+
+try{
+  const docRef=await db.collection("tasks").add(task);
+  const studentURL=buildStudentURL(docRef.id);
+  const qrContainer=document.getElementById("qrCanvas");
+  qrContainer.innerHTML="";
+  new QRCode(qrContainer,{
+    text:studentURL,
+    width:260,
+    height:260,
+    correctLevel:QRCode.CorrectLevel.M
+  });
+  document.getElementById("studentURLText").textContent=studentURL;
+  document.getElementById("qrArea").style.display="block";
+  setStatus("result","任務建立成功！\nTask ID："+docRef.id,"success");
+}catch(error){
+  console.error(error);
+  setStatus("result","Firebase／QR 建立失敗：\n"+(error.message||error),"error");
+}finally{
+  btn.disabled=false;
+}
+}
+
+function buildStudentURL(taskId){
+  const custom=document.getElementById("studentBaseURL").value.trim();
+  if(custom){
+    const u=new URL(custom);
+    u.searchParams.set("task",taskId);
+    return u.toString();
+  }
+  if(location.protocol==="http:" || location.protocol==="https:"){
+    const u=new URL("student.html",location.href);
+    u.searchParams.set("task",taskId);
+    return u.toString();
+  }
+  throw new Error("目前是 file:// 本機模式。模型與 Firebase 可測試，但要產生給手機掃描的 QR，請填入已部署的 student.html 完整網址。");
+}
+
+async function copyStudentURL(){
+  const text=document.getElementById("studentURLText").textContent;
+  if(!text) return;
+  try{
+    await navigator.clipboard.writeText(text);
+    setStatus("result","學生網址已複製。","success");
+  }catch(e){
+    const ta=document.createElement("textarea");
+    ta.value=text;document.body.appendChild(ta);ta.select();document.execCommand("copy");ta.remove();
+    setStatus("result","學生網址已複製。","success");
+  }
+}
+
+</script>
+
+</body>
+</html>

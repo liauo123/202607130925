@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<title>AI物品辨識任務</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<style>
+:root{--blue:#2563eb;--green:#16a34a;--bg:#eef2f7;--text:#172033;--muted:#64748b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:"Noto Sans TC",Arial,sans-serif}
+header{position:sticky;top:0;z-index:20;background:#fff;padding:14px 16px;box-shadow:0 2px 10px #0002}
+header h1{font-size:20px;color:var(--blue);margin:0}header p{font-size:12px;color:var(--muted);margin:4px 0 0}
+main{max-width:760px;margin:auto;padding:16px}.card{background:#fff;border-radius:16px;padding:18px;margin-bottom:14px;box-shadow:0 3px 12px #0001}
+h2,h3{margin-top:0}label{display:block;font-weight:700;margin:10px 0 5px}
+input{width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;font-size:16px}
+button{border:0;border-radius:10px;padding:12px 16px;font-weight:800;font-size:15px;cursor:pointer}
+button:disabled{opacity:.5}.primary{background:var(--blue);color:#fff}.secondary{background:#fff;color:var(--blue);border:1px solid #b7ccff}
+.full{width:100%;margin-top:12px}.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1;min-width:150px}
+.status{padding:12px;border-radius:10px;background:#eff6ff;color:#1d4ed8;white-space:pre-wrap;word-break:break-word;margin-top:10px}
+.status.success{background:#ecfdf5;color:#166534}.status.error{background:#fef2f2;color:#b91c1c}.hidden{display:none!important}
+.task-title{font-size:23px;font-weight:900;margin-bottom:6px}.task-meta{font-size:14px;color:var(--muted)}
+.target{text-align:center;background:linear-gradient(135deg,#eff6ff,#dbeafe);border:2px solid #93c5fd;border-radius:16px;padding:18px;margin-bottom:12px}
+.target small{display:block;color:#475569}.target strong{display:block;font-size:30px;color:#1d4ed8;margin-top:5px}
+.camera-box{position:relative;background:#000;border-radius:16px;overflow:hidden;aspect-ratio:3/4;max-height:68vh}
+video{width:100%;height:100%;object-fit:cover}.guide{position:absolute;inset:17%;border:3px solid #fffe;border-radius:20px;box-shadow:0 0 0 9999px #0003;pointer-events:none}
+.prediction{position:absolute;left:10px;right:10px;bottom:10px;background:#0f172acc;color:#fff;border-radius:12px;padding:10px}
+.prediction-main{font-size:20px;font-weight:900}.meter{height:10px;background:#cbd5e1;border-radius:99px;overflow:hidden;margin-top:8px}
+.meter>div{height:100%;background:var(--blue);width:0%}.progress-head{display:flex;justify-content:space-between;font-weight:800}
+.progress-bar{height:13px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin:8px 0}.progress-bar>div{height:100%;background:var(--green);width:0%}
+.item-list{display:grid;gap:8px;margin-top:12px}.item{padding:10px 12px;border:1px solid #dbe2ea;border-radius:10px;display:flex;justify-content:space-between}
+.item.done{background:#ecfdf5;border-color:#86efac;color:#166534}.complete{text-align:center;padding:20px}.complete .icon{font-size:60px}.note{font-size:13px;color:var(--muted)}
+@media(min-width:700px){.camera-box{aspect-ratio:4/3}}
+</style>
+</head>
+<body>
+<header><h1>AI 物品辨識任務</h1><p>掃描教師提供的 QR Code，使用手機或平板後鏡頭尋找指定物品</p></header>
+<main>
+<section id="loadCard" class="card">
+<h2>載入任務</h2>
+<label for="taskIdInput">任務代碼</label>
+<input id="taskIdInput" placeholder="QR Code 會自動帶入，也可手動輸入">
+<button id="loadTaskBtn" class="primary full">載入任務</button>
+<div id="loadStatus" class="status">正在確認任務資料…</div>
+</section>
+
+<section id="joinCard" class="card hidden">
+<div id="taskTitle" class="task-title"></div>
+<div id="taskMeta" class="task-meta"></div>
+<label for="studentName">學生姓名</label>
+<input id="studentName" autocomplete="name" placeholder="請輸入姓名">
+<label for="studentCode">座號或學生代碼</label>
+<input id="studentCode" inputmode="numeric" placeholder="例如：05">
+<button id="startTaskBtn" class="primary full">開始任務並開啟後鏡頭</button>
+<p class="note">第一次使用時請允許相機權限。手機相機需在 HTTPS 網址下使用。</p>
+<div id="joinStatus" class="status hidden"></div>
+</section>
+
+<section id="taskCard" class="card hidden">
+<div class="progress-head"><span>任務進度</span><span id="progressText">0 / 0</span></div>
+<div class="progress-bar"><div id="progressFill"></div></div>
+<div class="target"><small>請尋找並將物品放入中央辨識框</small><strong id="currentTarget">—</strong></div>
+<div class="camera-box">
+<video id="video" autoplay muted playsinline></video><canvas id="inferenceCanvas" width="224" height="224" style="display:none"></canvas><div class="guide"></div>
+<div class="prediction">
+<div id="predictionMain" class="prediction-main">等待相機畫面…</div>
+<div id="predictionDetail">信心值：0%</div>
+<div class="meter"><div id="confidenceFill"></div></div>
+<div id="holdText">連續辨識：0 / 10</div>
+</div></div>
+<div class="row" style="margin-top:12px">
+<button id="switchCameraBtn" class="secondary">切換鏡頭</button>
+<button id="stopCameraBtn" class="secondary">暫停相機</button>
+</div>
+<div id="recognitionStatus" class="status">請將指定物品放入中央框內。</div>
+<div id="itemList" class="item-list"></div>
+</section>
+
+<section id="completeCard" class="card hidden complete">
+<div class="icon">🎉</div><h2>任務完成</h2><p id="completeMessage"></p>
+<button id="restartBtn" class="primary">重新載入任務</button>
+</section>
+</main>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyBbpIezLbQd2-e-3Z4pSdBLIFc_UlTPUy8",
+  authDomain: "project-6540500202923576846.firebaseapp.com",
+  projectId: "project-6540500202923576846",
+  storageBucket: "project-6540500202923576846.firebasestorage.app",
+  messagingSenderId: "516602165604",
+  appId: "1:516602165604:web:b60f69ee56a4d49c416271"
+
+};
+firebase.initializeApp(firebaseConfig);
+const db=firebase.firestore();
+
+let taskId="",task=null,model=null,stream=null,animationId=null,facingMode="environment";
+let currentIndex=0,completedClasses=[],consecutiveCount=0,attempts=0,resultDocRef=null,startedAtClient=null,isPredicting=false,finished=false;
+const $=id=>document.getElementById(id);
+
+function setStatus(id,message,type=""){const el=$(id);el.textContent=message;el.className="status"+(type?" "+type:"");el.classList.remove("hidden")}
+function normalizeModelURL(url){url=(url||"").trim();return url.endsWith("/")?url:url+"/"}
+
+async function loadTask(){
+ taskId=$("taskIdInput").value.trim();
+ if(!taskId){setStatus("loadStatus","請輸入任務代碼。","error");return}
+ $("loadTaskBtn").disabled=true;setStatus("loadStatus","正在從 Firebase 讀取任務…");
+ try{
+  const snap=await db.collection("tasks").doc(taskId).get();
+  if(!snap.exists)throw new Error("找不到此任務，請確認 QR Code 或任務代碼。");
+  task={id:snap.id,...snap.data()};
+  if(task.status&&task.status!=="active")throw new Error("此任務目前未開放。");
+  if(!task.modelURL)throw new Error("任務缺少 Teachable Machine 模型網址。");
+  if(!Array.isArray(task.targetClasses)||!task.targetClasses.length)throw new Error("此任務沒有設定辨識物品。");
+  task.modelURL=normalizeModelURL(task.modelURL);
+  task.threshold=Number(task.threshold??0.85);
+  task.requiredConsecutiveFrames=Number(task.requiredConsecutiveFrames??10);
+  $("taskTitle").textContent=task.title||"未命名任務";
+  $("taskMeta").textContent=`共 ${task.targetClasses.length} 項物品｜成功門檻 ${Math.round(task.threshold*100)}%`;
+  $("joinCard").classList.remove("hidden");
+  setStatus("loadStatus","任務載入成功，請輸入學生資料。","success");
+  if(location.protocol!=="file:")history.replaceState(null,"",`${location.pathname}?task=${encodeURIComponent(taskId)}`);
+ }catch(error){console.error(error);setStatus("loadStatus","任務載入失敗：\n"+(error.message||error),"error");$("joinCard").classList.add("hidden")}
+ finally{$("loadTaskBtn").disabled=false}
+}
+
+async function startTask(){
+ const studentName=$("studentName").value.trim(),studentCode=$("studentCode").value.trim();
+ if(!studentName){setStatus("joinStatus","請輸入學生姓名。","error");return}
+ if(!task){setStatus("joinStatus","請先載入任務。","error");return}
+ $("startTaskBtn").disabled=true;setStatus("joinStatus","正在載入 AI 模型並建立作答紀錄…");
+ try{
+  model=await tmImage.load(task.modelURL+"model.json",task.modelURL+"metadata.json");
+  if(!model || typeof model.predict!=="function") throw new Error("載入的模型不是可用的 Teachable Machine Image Project 模型。");
+  const labels=model.getClassLabels(),missing=task.targetClasses.filter(x=>!labels.includes(x));
+  if(missing.length)throw new Error("模型缺少任務類別："+missing.join("、"));
+  startedAtClient=Date.now();
+  resultDocRef=await db.collection("taskResults").add({
+   taskId,taskTitle:task.title||"",studentName,studentCode,targetClasses:task.targetClasses,
+   completedClasses:[],progress:0,attempts:0,status:"inProgress",
+   startedAt:firebase.firestore.FieldValue.serverTimestamp(),
+   updatedAt:firebase.firestore.FieldValue.serverTimestamp()
+  });
+  currentIndex=0;completedClasses=[];consecutiveCount=0;attempts=0;
+  renderTask();$("joinCard").classList.add("hidden");$("loadCard").classList.add("hidden");$("taskCard").classList.remove("hidden");
+  await startCamera();predictLoop();
+ }catch(error){console.error(error);setStatus("joinStatus","開始任務失敗：\n"+(error.message||error),"error");$("startTaskBtn").disabled=false}
+}
+
+async function startCamera(){
+ stopCamera(false);
+ if(!navigator.mediaDevices?.getUserMedia)throw new Error("此瀏覽器不支援相機功能。");
+ stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facingMode},width:{ideal:1280},height:{ideal:720}},audio:false});
+ $("video").srcObject=stream;
+ await new Promise((resolve,reject)=>{
+   const video=$("video");
+   if(video.readyState>=1 && video.videoWidth>0){resolve();return;}
+   const timer=setTimeout(()=>reject(new Error("相機畫面載入逾時。")),10000);
+   video.onloadedmetadata=()=>{clearTimeout(timer);resolve();};
+ });
+ await $("video").play();
+ $("stopCameraBtn").textContent="暫停相機";
+ setStatus("recognitionStatus","相機已開啟，請尋找指定物品。","success");
+}
+function stopCamera(cancelLoop=true){
+ if(cancelLoop&&animationId){cancelAnimationFrame(animationId);animationId=null}
+ if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$("video").srcObject=null
+}
+async function toggleCamera(){
+ if(stream){stopCamera();$("stopCameraBtn").textContent="繼續相機";setStatus("recognitionStatus","相機已暫停。")}
+ else{try{await startCamera();predictLoop()}catch(e){setStatus("recognitionStatus","無法重新開啟相機：\n"+(e.message||e),"error")}}
+}
+async function switchCamera(){
+ facingMode=facingMode==="environment"?"user":"environment";
+ try{await startCamera();if(!animationId)predictLoop()}catch(e){setStatus("recognitionStatus","切換鏡頭失敗：\n"+(e.message||e),"error")}
+}
+
+async function predictLoop(){
+ if(isPredicting||finished||!model||!stream)return;
+ isPredicting=true;
+ try{
+  const video=$("video");
+  if(video.readyState>=2&&currentIndex<task.targetClasses.length){
+   const inferenceCanvas=$("inferenceCanvas");
+   const inferenceCtx=inferenceCanvas.getContext("2d",{willReadFrequently:true});
+   const sourceW=video.videoWidth,sourceH=video.videoHeight;
+   const side=Math.min(sourceW,sourceH);
+   const sx=(sourceW-side)/2,sy=(sourceH-side)/2;
+   inferenceCtx.clearRect(0,0,224,224);
+   inferenceCtx.drawImage(video,sx,sy,side,side,0,0,224,224);
+   const predictions=await model.predict(inferenceCanvas);
+   predictions.sort((a,b)=>b.probability-a.probability);
+   const top=predictions[0],second=predictions[1]||{probability:0},target=task.targetClasses[currentIndex];
+   const probability=top?.probability||0,margin=probability-(second?.probability||0);
+   $("predictionMain").textContent=top?`目前辨識：${top.className}`:"辨識中…";
+   $("predictionDetail").textContent=`信心值：${Math.round(probability*100)}%`;
+   $("confidenceFill").style.width=`${Math.min(100,probability*100)}%`;
+   const successFrame=top&&top.className===target&&probability>=task.threshold&&margin>=.10;
+   if(successFrame)consecutiveCount++;else{if(top&&top.className!==target&&probability>=task.threshold)attempts++;consecutiveCount=0}
+   $("holdText").textContent=`連續辨識：${consecutiveCount} / ${task.requiredConsecutiveFrames}`;
+   if(consecutiveCount>=task.requiredConsecutiveFrames){consecutiveCount=0;await completeCurrentTarget(probability)}
+  }
+ }catch(error){console.error(error);setStatus("recognitionStatus","辨識發生錯誤：\n"+(error.message||error),"error")}
+ finally{isPredicting=false;if(stream&&currentIndex<task.targetClasses.length)animationId=requestAnimationFrame(predictLoop)}
+}
+
+async function completeCurrentTarget(confidence){
+ const completed=task.targetClasses[currentIndex];completedClasses.push(completed);currentIndex++;renderTask();
+ setStatus("recognitionStatus",`已找到「${completed}」，最高信心值 ${Math.round(confidence*100)}%。`,"success");
+ const progress=Math.round(completedClasses.length/task.targetClasses.length*100);
+ if(resultDocRef)await resultDocRef.update({
+  completedClasses:[...completedClasses],progress,attempts,
+  status:currentIndex>=task.targetClasses.length?"completed":"inProgress",
+  updatedAt:firebase.firestore.FieldValue.serverTimestamp(),
+  ...(currentIndex>=task.targetClasses.length?{completedAt:firebase.firestore.FieldValue.serverTimestamp()}:{})
+ });
+ if(currentIndex>=task.targetClasses.length)finishTask();
+}
+
+function renderTask(){
+ const total=task.targetClasses.length,done=completedClasses.length;
+ $("progressText").textContent=`${done} / ${total}`;$("progressFill").style.width=`${Math.round(done/total*100)}%`;
+ $("currentTarget").textContent=currentIndex<total?task.targetClasses[currentIndex]:"全部完成";
+ $("itemList").innerHTML=task.targetClasses.map((item,index)=>{
+  const isDone=index<done,isCurrent=index===currentIndex;
+  return `<div class="item ${isDone?"done":""}"><span>${isDone?"✓":isCurrent?"➜":"○"} ${escapeHtml(item)}</span><span>${isDone?"完成":isCurrent?"進行中":"等待"}</span></div>`
+ }).join("");
+}
+function finishTask(){
+ finished=true;
+ stopCamera();$("taskCard").classList.add("hidden");$("completeCard").classList.remove("hidden");
+ const seconds=Math.max(1,Math.round((Date.now()-startedAtClient)/1000));
+ $("completeMessage").textContent=`已完成 ${task.targetClasses.length} 項物品，作答時間約 ${seconds} 秒。結果已傳送至教師平台。`;
+}
+function escapeHtml(text){return String(text).replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]))}
+
+$("loadTaskBtn").onclick=loadTask;$("startTaskBtn").onclick=startTask;$("switchCameraBtn").onclick=switchCamera;
+$("stopCameraBtn").onclick=toggleCamera;$("restartBtn").onclick=()=>location.reload();
+window.addEventListener("beforeunload",()=>stopCamera());
+
+taskId=new URLSearchParams(location.search).get("task")||"";
+$("taskIdInput").value=taskId;
+if(taskId)loadTask();else setStatus("loadStatus","網址中沒有任務代碼，請手動輸入 Task ID。");
+</script>
+</body>
+</html>
